@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 
 // --- CONSTANTS & HELPERS ---
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
 const COLORS = {
   U: '#FFFFFF', // White (Up)
   R: '#B71234', // Red (Right)
@@ -33,7 +35,7 @@ const SOLVED_STATE = [
 const TEST_SCRAMBLE_STATE = 'UUUUUULLFUBBURRURRFFRFFRFFRRRBDDDDDDFFDLLDLLDLLLBBBBBB'.split('');
 
 const parseSolutionString = (solutionStr) => {
-  if (!solutionStr || solutionStr === 'SOLVED' || solutionStr.startsWith('ERR')) return [];
+  if (!solutionStr || solutionStr === 'SOLVED' || solutionStr.startsWith('ERR') || solutionStr.startsWith('Error:')) return [];
   const moves = [];
   const parts = solutionStr.trim().split(/\s+/);
 
@@ -47,14 +49,34 @@ const parseSolutionString = (solutionStr) => {
     else if (face === 'L') { axis = 'x'; dir = 1; }
     else if (face === 'F') { axis = 'z'; }
     else if (face === 'B') { axis = 'z'; dir = 1; }
-    else return; // Ignore any unrecognized tokens
+    else return;
 
     if (part.includes("'")) dir *= -1;
-    let radians = (Math.PI / 2) * (part.includes("2") ? 2 : 1) * dir;
+    const radians = (Math.PI / 2) * (part.includes('2') ? 2 : 1) * dir;
     moves.push({ face, axis, targetAngle: radians, raw: part });
   });
   return moves;
 };
+
+function getFaceletMaterials(x, y, z, cubeState) {
+  const dark = new THREE.MeshStandardMaterial({ color: '#111111', roughness: 0.6 });
+  const makeMat = (idx) =>
+    new THREE.MeshStandardMaterial({
+      color: COLORS[cubeState[idx]] || '#333333',
+      metalness: 0.15,
+      roughness: 0.2
+    });
+
+  // BoxGeometry material order: [+x (R), -x (L), +y (U), -y (D), +z (F), -z (B)]
+  return [
+    x === 1  ? makeMat(9  + (1 - y) * 3 + (1 - z)) : dark, // R (9..17)
+    x === -1 ? makeMat(36 + (1 - y) * 3 + (z + 1)) : dark, // L (36..44)
+    y === 1  ? makeMat(0  + (z + 1) * 3 + (x + 1)) : dark, // U (0..8)
+    y === -1 ? makeMat(27 + (1 - z) * 3 + (x + 1)) : dark, // D (27..35)
+    z === 1  ? makeMat(18 + (1 - y) * 3 + (x + 1)) : dark, // F (18..26)
+    z === -1 ? makeMat(45 + (1 - y) * 3 + (1 - x)) : dark  // B (45..53)
+  ];
+}
 
 // --- SUB-COMPONENTS ---
 function FaceGrid({ offset, cubeState, setCubeState, activeColor }) {
@@ -86,7 +108,7 @@ function FaceGrid({ offset, cubeState, setCubeState, activeColor }) {
   );
 }
 
-function AnimatedCube({ solutionString, isPlaying, onFinish }) {
+function AnimatedCube({ cubeState, solutionString, isPlaying, onFinish }) {
   const cubeGroup = useRef();
   const cubiesRef = useRef([]);
   const pivot = useRef(new THREE.Object3D());
@@ -96,27 +118,31 @@ function AnimatedCube({ solutionString, isPlaying, onFinish }) {
 
   useEffect(() => {
     if (!cubeGroup.current) return;
-    cubeGroup.current.add(pivot.current);
 
-    const materials = [
-      new THREE.MeshStandardMaterial({ color: "#B71234", metalness: 0.15, roughness: 0.2 }),
-      new THREE.MeshStandardMaterial({ color: "#FF5800", metalness: 0.15, roughness: 0.2 }),
-      new THREE.MeshStandardMaterial({ color: "#FFFFFF", metalness: 0.15, roughness: 0.2 }),
-      new THREE.MeshStandardMaterial({ color: "#FFD500", metalness: 0.15, roughness: 0.2 }),
-      new THREE.MeshStandardMaterial({ color: "#009B48", metalness: 0.15, roughness: 0.2 }),
-      new THREE.MeshStandardMaterial({ color: "#0046AD", metalness: 0.15, roughness: 0.2 })
-    ];
+    while (pivot.current.children.length > 0) {
+      pivot.current.remove(pivot.current.children[0]);
+    }
+    pivot.current.rotation.set(0, 0, 0);
+    while (cubeGroup.current.children.length > 0) {
+      cubeGroup.current.remove(cubeGroup.current.children[0]);
+    }
+    queue.current = [];
+    activeMove.current = null;
+    cubiesRef.current = [];
+
+    cubeGroup.current.add(pivot.current);
 
     let i = 0;
     for (let x = -1; x <= 1; x++) {
       for (let y = -1; y <= 1; y++) {
         for (let z = -1; z <= 1; z++) {
+          const materials = getFaceletMaterials(x, y, z, cubeState);
           const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.96, 0.96), materials);
           mesh.position.set(x * 1.05, y * 1.05, z * 1.05);
 
           const edges = new THREE.LineSegments(
             new THREE.EdgesGeometry(mesh.geometry),
-            new THREE.LineBasicMaterial({ color: "#00ffcc", linewidth: 1, transparent: true, opacity: 0.35 })
+            new THREE.LineBasicMaterial({ color: '#00ffcc', transparent: true, opacity: 0.25 })
           );
           mesh.add(edges);
           cubeGroup.current.add(mesh);
@@ -124,7 +150,7 @@ function AnimatedCube({ solutionString, isPlaying, onFinish }) {
         }
       }
     }
-  }, []);
+  }, [cubeState]);
 
   useEffect(() => {
     if (isPlaying && solutionString) {
@@ -158,7 +184,7 @@ function AnimatedCube({ solutionString, isPlaying, onFinish }) {
       currentAngle.current = THREE.MathUtils.lerp(
         currentAngle.current,
         activeMove.current.targetAngle,
-        12 * delta
+        Math.min(1, 12 * delta)
       );
       pivot.current.rotation[activeMove.current.axis] = currentAngle.current;
 
@@ -187,22 +213,19 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [inputMode, setInputMode] = useState('manual');
   const [cubeState, setCubeState] = useState(SOLVED_STATE);
-  const [backendOnline, setBackendOnline] = useState(null); // null = checking, true = online, false = offline
+  const [backendOnline, setBackendOnline] = useState(null);
 
-  // Check backend health (supports dev proxy /api/health and direct fallback)
   const checkHealth = useCallback(async () => {
     try {
       let res;
       try {
-        res = await fetch('/api/health');
+        res = await fetch(`${API_BASE}/api/health`);
       } catch {
-        res = await fetch('http://localhost:5000/api/health');
+        if (!API_BASE) {
+          res = await fetch('http://localhost:5000/api/health');
+        }
       }
-      if (res && res.ok) {
-        setBackendOnline(true);
-      } else {
-        setBackendOnline(false);
-      }
+      setBackendOnline(Boolean(res && res.ok));
     } catch {
       setBackendOnline(false);
     }
@@ -224,21 +247,23 @@ export default function App() {
 
     try {
       let response;
-      // Try proxied endpoint first
       try {
-        response = await fetch('/api/solve', {
+        response = await fetch(`${API_BASE}/api/solve`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ scramble: stateString })
         });
       } catch (networkErr) {
-        // Fallback to direct backend URL
-        console.warn('Proxy request failed, trying direct http://localhost:5000/api/solve', networkErr);
-        response = await fetch('http://localhost:5000/api/solve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scramble: stateString })
-        });
+        if (!API_BASE) {
+          console.warn('Proxy request failed, trying direct http://localhost:5000/api/solve', networkErr);
+          response = await fetch('http://localhost:5000/api/solve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scramble: stateString })
+          });
+        } else {
+          throw networkErr;
+        }
       }
 
       const data = await response.json();
@@ -248,20 +273,17 @@ export default function App() {
       }
 
       setBackendOnline(true);
-
-      if (data.solution === 'SOLVED') {
-        setSolution('SOLVED');
-      } else {
-        setSolution(data.solution);
-      }
+      setSolution(data.solution === 'SOLVED' ? 'SOLVED' : data.solution);
     } catch (err) {
       console.error('Failed to compute solution:', err);
       setErrorMessage(
         err.message?.includes('Failed to fetch')
-          ? 'Cannot reach Backend on http://localhost:5000. Is the server running?'
+          ? 'Cannot reach the Solver API. Check that the backend is running.'
           : err.message || 'Connection to solver API failed.'
       );
-      setBackendOnline(false);
+      if (err.message?.includes('Failed to fetch')) {
+        setBackendOnline(false);
+      }
     } finally {
       setLoading(false);
     }
@@ -296,10 +318,9 @@ export default function App() {
               Rubik's Solver
             </h1>
 
-            {/* Live Backend Connection Indicator */}
             <div
               onClick={checkHealth}
-              title={backendOnline ? "Backend is connected & online" : "Click to re-check backend connection"}
+              title={backendOnline ? 'Backend is connected & online' : 'Click to re-check backend connection'}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -319,7 +340,7 @@ export default function App() {
               ) : backendOnline ? (
                 <>
                   <Wifi size={13} />
-                  <span>API :5000 Online</span>
+                  <span>API Online</span>
                 </>
               ) : (
                 <>
@@ -339,7 +360,7 @@ export default function App() {
           <div style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '0.75rem 1rem', borderRadius: '8px', fontSize: '0.82rem', color: '#fca5a5', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
             <AlertCircle size={16} style={{ marginTop: '2px', flexShrink: 0, color: '#ef4444' }} />
             <div>
-              <strong>Backend not connected.</strong> Run <code style={{ background: '#27272a', padding: '2px 5px', borderRadius: '4px', color: '#fff' }}>node backend/server.js</code> or <code style={{ background: '#27272a', padding: '2px 5px', borderRadius: '4px', color: '#fff' }}>npm run dev</code> in terminal.
+              <strong>Backend not connected.</strong> If running locally, start it with <code style={{ background: '#27272a', padding: '2px 5px', borderRadius: '4px', color: '#fff' }}>npm run dev</code>. If deployed, wait a moment for the Render backend to wake up.
             </div>
           </div>
         )}
@@ -633,6 +654,7 @@ export default function App() {
           <directionalLight position={[10, 10, 10]} intensity={1.2} color="#ffffff" />
           <Float speed={2} rotationIntensity={0.3} floatIntensity={0.6}>
             <AnimatedCube
+              cubeState={cubeState}
               solutionString={solution}
               isPlaying={!loading && Boolean(solution) && solution !== 'SOLVED' && !errorMessage}
               onFinish={() => setSolveStep(1)}

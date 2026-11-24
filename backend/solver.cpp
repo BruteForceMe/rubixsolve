@@ -4,7 +4,7 @@
 #include <iostream>
 #include <vector>
 #include <string>
-#include <map>
+#include <algorithm>
 
 using namespace std;
 
@@ -13,13 +13,11 @@ enum Corner { URF, UFL, ULB, UBR, DFR, DLF, DBL, DRB };
 enum Edge { UR, UF, UL, UB, DR, DF, DL, DB, FR, FL, BL, BR };
 enum Color { U, R, F, D, L, B };
 
-// Corner to Facelet mapping (U, R, F faces for each corner)
 const int cornerFacelet[8][3] = {
     { 8,  9, 20}, { 6, 18, 38}, { 0, 36, 47}, { 2, 45, 11},
     {29, 26, 15}, {27, 44, 24}, {33, 53, 42}, {35, 17, 51}
 };
 
-// Edge to Facelet mapping (2 faces for each edge)
 const int edgeFacelet[12][2] = {
     { 5, 10}, { 7, 19}, { 3, 37}, { 1, 46},
     {32, 16}, {28, 25}, {30, 43}, {34, 52},
@@ -38,10 +36,10 @@ const Color edgeColor[12][2] = {
 
 class CubieCube {
 public:
-    int cp[8]; 
-    int co[8]; 
-    int ep[12]; 
-    int eo[12]; 
+    int cp[8];
+    int co[8];
+    int ep[12];
+    int eo[12];
 
     CubieCube() {
         for (int i = 0; i < 8; i++) { cp[i] = i; co[i] = 0; }
@@ -52,7 +50,7 @@ public:
 // --- SOLVER ENGINE ---
 class RubiksCube {
 public:
-    string state; 
+    string state;
     CubieCube cubie;
 
     RubiksCube(string initialState) {
@@ -70,15 +68,16 @@ public:
     }
 
     void parseToCubie() {
-        // Translate 54-char string into corner permutations and orientations
         for (int i = 0; i < 8; i++) {
             for (int ori = 0; ori < 3; ori++) {
-                if (state[cornerFacelet[i][ori]] == 'U' || state[cornerFacelet[i][ori]] == 'D') {
+                char c0 = state[cornerFacelet[i][ori]];
+                if (c0 == 'U' || c0 == 'D') {
                     cubie.co[i] = ori;
+                    Color col0 = charToColor(c0);
                     Color col1 = charToColor(state[cornerFacelet[i][(ori + 1) % 3]]);
                     Color col2 = charToColor(state[cornerFacelet[i][(ori + 2) % 3]]);
                     for (int j = 0; j < 8; j++) {
-                        if (col1 == cornerColor[j][1] && col2 == cornerColor[j][2]) {
+                        if (col0 == cornerColor[j][0] && col1 == cornerColor[j][1] && col2 == cornerColor[j][2]) {
                             cubie.cp[i] = j;
                             break;
                         }
@@ -87,20 +86,65 @@ public:
                 }
             }
         }
-        
-        // Translate 54-char string into edge permutations and orientations
+
         for (int i = 0; i < 12; i++) {
             for (int j = 0; j < 12; j++) {
-                if (charToColor(state[edgeFacelet[i][0]]) == edgeColor[j][0] && 
+                if (charToColor(state[edgeFacelet[i][0]]) == edgeColor[j][0] &&
                     charToColor(state[edgeFacelet[i][1]]) == edgeColor[j][1]) {
                     cubie.ep[i] = j; cubie.eo[i] = 0; break;
                 }
-                if (charToColor(state[edgeFacelet[i][0]]) == edgeColor[j][1] && 
+                if (charToColor(state[edgeFacelet[i][0]]) == edgeColor[j][1] &&
                     charToColor(state[edgeFacelet[i][1]]) == edgeColor[j][0]) {
                     cubie.ep[i] = j; cubie.eo[i] = 1; break;
                 }
             }
         }
+    }
+
+    bool validateCube() {
+        // 1. Verify the 6 fixed center facelets
+        if (state[4] != 'U' || state[13] != 'R' || state[22] != 'F' ||
+            state[31] != 'D' || state[40] != 'L' || state[49] != 'B') {
+            return false;
+        }
+
+        // Reset cubie arrays to -1 so invalid/duplicate stickers are caught
+        for (int i = 0; i < 8; i++) { cubie.cp[i] = -1; cubie.co[i] = -1; }
+        for (int i = 0; i < 12; i++) { cubie.ep[i] = -1; cubie.eo[i] = -1; }
+
+        parseToCubie();
+
+        // 2. Verify all 8 corners exist once and twist sum % 3 == 0
+        bool seenC[8] = {false};
+        int coSum = 0;
+        for (int i = 0; i < 8; i++) {
+            if (cubie.cp[i] < 0 || cubie.cp[i] >= 8 || seenC[cubie.cp[i]]) return false;
+            seenC[cubie.cp[i]] = true;
+            coSum += cubie.co[i];
+        }
+        if (coSum % 3 != 0) return false;
+
+        // 3. Verify all 12 edges exist once and flip sum % 2 == 0
+        bool seenE[12] = {false};
+        int eoSum = 0;
+        for (int i = 0; i < 12; i++) {
+            if (cubie.ep[i] < 0 || cubie.ep[i] >= 12 || seenE[cubie.ep[i]]) return false;
+            seenE[cubie.ep[i]] = true;
+            eoSum += cubie.eo[i];
+        }
+        if (eoSum % 2 != 0) return false;
+
+        // 4. Verify permutation parity (corner parity must equal edge parity)
+        int cPar = 0, ePar = 0;
+        for (int i = 0; i < 8; i++)
+            for (int j = i + 1; j < 8; j++)
+                if (cubie.cp[i] > cubie.cp[j]) cPar ^= 1;
+
+        for (int i = 0; i < 12; i++)
+            for (int j = i + 1; j < 12; j++)
+                if (cubie.ep[i] > cubie.ep[j]) ePar ^= 1;
+
+        return cPar == ePar;
     }
 
     void rotateFace(int offset) {
@@ -125,11 +169,11 @@ public:
     void turnD() {
         rotateFace(27);
         for (int i = 0; i < 3; i++) {
-            char temp = state[24 + i]; 
-            state[24 + i] = state[42 + i]; 
-            state[42 + i] = state[51 + i]; 
-            state[51 + i] = state[15 + i]; 
-            state[15 + i] = temp; 
+            char temp = state[24 + i];
+            state[24 + i] = state[42 + i];
+            state[42 + i] = state[51 + i];
+            state[51 + i] = state[15 + i];
+            state[15 + i] = temp;
         }
     }
 
@@ -174,10 +218,9 @@ public:
     }
 
     int getHeuristic() {
-        // Dynamically recalculate Cubie coordinates
         parseToCubie();
         int cornerMisplaced = 0, edgeMisplaced = 0;
-        
+
         for (int i = 0; i < 8; i++) {
             if (cubie.cp[i] != i || cubie.co[i] != 0) cornerMisplaced++;
         }
@@ -209,11 +252,11 @@ public:
 
         for (int i = 0; i < 18; i++) {
             int currentFace = i / 3;
-            
+
             if (currentFace == lastFace) continue;
-            if (currentFace == 3 && lastFace == 2) continue; 
-            if (currentFace == 1 && lastFace == 0) continue; 
-            if (currentFace == 5 && lastFace == 4) continue; 
+            if (currentFace == 3 && lastFace == 2) continue;
+            if (currentFace == 1 && lastFace == 0) continue;
+            if (currentFace == 5 && lastFace == 4) continue;
 
             applyMove(i);
             path.push_back(moveNames[i]);
@@ -221,7 +264,7 @@ public:
             if (dfs(g + 1, bound, currentFace, path)) return true;
 
             path.pop_back();
-            int inverseMoves[] = {2, 1, 0}; 
+            int inverseMoves[] = {2, 1, 0};
             int inv = (currentFace * 3) + inverseMoves[i % 3];
             applyMove(inv);
         }
@@ -229,12 +272,15 @@ public:
     }
 
     string solveIDAStar() {
+        if (!validateCube()) {
+            return "Error: Physically unsolvable cube state (check centers, twisted corners, or flipped edges).";
+        }
         if (isSolved()) return "SOLVED";
 
         vector<string> path;
         int bound = getHeuristic();
-        
-        while (bound <= 12) { 
+
+        while (bound <= 12) {
             if (dfs(0, bound, -1, path)) {
                 string result = "";
                 for (size_t i = 0; i < path.size(); i++) {
@@ -244,7 +290,7 @@ public:
             }
             bound++;
         }
-        return "SOLUTION_TOO_DEEP_FOR_MEMORYLESS_HEURISTIC";
+        return "Error: Scramble too deep for current heuristic (max 12 moves).";
     }
 };
 
@@ -254,7 +300,7 @@ int main(int argc, char* argv[]) {
 
     if (argc < 2) return 1;
 
-    string inputState = argv[1]; 
+    string inputState = argv[1];
     if (inputState.length() != 54) {
         cout << "Error: Invalid state length." << "\n";
         return 1;
@@ -262,7 +308,7 @@ int main(int argc, char* argv[]) {
 
     RubiksCube cube(inputState);
     string solution = cube.solveIDAStar();
-    
+
     cout << solution << "\n";
     return 0;
 }

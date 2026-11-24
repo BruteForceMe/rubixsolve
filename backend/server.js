@@ -1,5 +1,5 @@
 const express = require('express');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const path = require('path');
 const cors = require('cors');
 
@@ -9,7 +9,6 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(express.json());
 
-// Health check endpoint so the frontend can verify connectivity
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
@@ -22,31 +21,40 @@ app.post('/api/solve', (req, res) => {
   const { scramble } = req.body;
 
   if (!scramble || typeof scramble !== 'string') {
-    return res.status(400).json({ error: 'Missing or invalid "scramble" parameter in request body.' });
+    return res.status(400).json({ error: 'Missing or invalid "scramble" parameter.' });
   }
 
   const cleanScramble = scramble.trim().toUpperCase();
 
-  if (cleanScramble.length !== 54) {
+  if (cleanScramble.length !== 54 || !/^[URFDLB]{54}$/.test(cleanScramble)) {
     return res.status(400).json({
-      error: `Invalid cube state length: expected 54 characters, got ${cleanScramble.length}.`
+      error: 'Invalid cube state. Must be 54 characters using only U, R, F, D, L, B.'
     });
   }
 
-  if (!/^[URFDLB]{54}$/.test(cleanScramble)) {
-    return res.status(400).json({
-      error: 'Invalid cube characters. Only U, R, F, D, L, B characters are accepted.'
-    });
+  const counts = { U: 0, R: 0, F: 0, D: 0, L: 0, B: 0 };
+  for (const ch of cleanScramble) counts[ch]++;
+  for (const [color, count] of Object.entries(counts)) {
+    if (count !== 9) {
+      return res.status(400).json({
+        error: `Invalid cube: expected 9 "${color}" stickers, found ${count}.`
+      });
+    }
   }
 
-  const solverExePath = path.join(__dirname, 'solver.exe');
-  const command = `"${solverExePath}" "${cleanScramble}"`;
+  const binaryName = process.platform === 'win32' ? 'solver.exe' : 'solver';
+  const solverPath = path.join(__dirname, binaryName);
 
-  exec(command, { cwd: __dirname }, (error, stdout, stderr) => {
+  execFile(solverPath, [cleanScramble], { cwd: __dirname, timeout: 15000 }, (error, stdout, stderr) => {
     if (error) {
-      console.error(`[EXEC ERROR]`, error.message);
+      if (error.killed) {
+        return res.status(408).json({
+          error: 'Solver timed out. Try a shallower scramble (up to 10-12 moves).'
+        });
+      }
+      console.error('[EXEC ERROR]', error.message);
       return res.status(500).json({
-        error: 'Failed to compute solution. Execution failed.',
+        error: 'Failed to compute solution.',
         details: stderr || error.message
       });
     }
@@ -59,16 +67,12 @@ app.post('/api/solve', (req, res) => {
     console.log(`[SOLVE SUCCESS] Output: ${solution}`);
     return res.json({
       success: true,
-      solution: solution,
+      solution,
       isSolved: solution === 'SOLVED'
     });
   });
 });
 
 app.listen(PORT, () => {
-  console.log(`===============================================`);
-  console.log(`Rubik Solver Backend running at:`);
-  console.log(`  Local: http://localhost:${PORT}`);
-  console.log(`  Health: http://localhost:${PORT}/api/health`);
-  console.log(`===============================================`);
-});
+  console.log(`Rubik Solver Backend running on port ${PORT}`);
+});
