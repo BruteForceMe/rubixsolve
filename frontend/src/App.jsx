@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, Environment, Float } from '@react-three/drei';
@@ -7,14 +7,16 @@ import {
   Grid3x3,
   CheckCircle2,
   AlertCircle,
-  Cpu,
+  Wifi,
+  WifiOff,
   RotateCcw,
   Sparkles,
   Play
 } from 'lucide-react';
-import { solveCubeState } from './solver';
 
 // --- CONSTANTS & HELPERS ---
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
 const COLORS = {
   U: '#FFFFFF', // White (Up)
   R: '#B71234', // Red (Right)
@@ -211,24 +213,80 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [inputMode, setInputMode] = useState('manual');
   const [cubeState, setCubeState] = useState(SOLVED_STATE);
+  const [backendOnline, setBackendOnline] = useState(null);
 
-  const handleSolve = () => {
+  const checkHealth = useCallback(async () => {
+    try {
+      let res;
+      try {
+        res = await fetch(`${API_BASE}/api/health`);
+      } catch {
+        if (!API_BASE) {
+          res = await fetch('http://localhost:5000/api/health');
+        }
+      }
+      setBackendOnline(Boolean(res && res.ok));
+    } catch {
+      setBackendOnline(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkHealth();
+    const interval = setInterval(checkHealth, 8000);
+    return () => clearInterval(interval);
+  }, [checkHealth]);
+
+  const fetchSolution = async () => {
     setLoading(true);
     setErrorMessage('');
     setSolution('');
     setSolveStep(3);
 
-    // Yield 30ms so the loading spinner renders before IDA* runs
-    setTimeout(() => {
+    const stateString = cubeState.join('');
+
+    try {
+      let response;
       try {
-        const result = solveCubeState(cubeState.join(''));
-        setSolution(result);
-      } catch (err) {
-        setErrorMessage(err.message || 'Failed to compute solution.');
-      } finally {
-        setLoading(false);
+        response = await fetch(`${API_BASE}/api/solve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scramble: stateString })
+        });
+      } catch (networkErr) {
+        if (!API_BASE) {
+          console.warn('Proxy request failed, trying direct http://localhost:5000/api/solve', networkErr);
+          response = await fetch('http://localhost:5000/api/solve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scramble: stateString })
+          });
+        } else {
+          throw networkErr;
+        }
       }
-    }, 30);
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || `Server returned error (${response.status})`);
+      }
+
+      setBackendOnline(true);
+      setSolution(data.solution === 'SOLVED' ? 'SOLVED' : data.solution);
+    } catch (err) {
+      console.error('Failed to compute solution:', err);
+      setErrorMessage(
+        err.message?.includes('Failed to fetch')
+          ? 'Cannot reach the Solver API. Check that the backend is running.'
+          : err.message || 'Connection to solver API failed.'
+      );
+      if (err.message?.includes('Failed to fetch')) {
+        setBackendOnline(false);
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleReset = () => {
@@ -261,6 +319,8 @@ export default function App() {
             </h1>
 
             <div
+              onClick={checkHealth}
+              title={backendOnline ? 'Backend is connected & online' : 'Click to re-check backend connection'}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -269,19 +329,41 @@ export default function App() {
                 borderRadius: '20px',
                 fontSize: '0.75rem',
                 fontWeight: 600,
-                backgroundColor: 'rgba(16, 185, 129, 0.15)',
-                color: '#10b981',
-                border: '1px solid rgba(16, 185, 129, 0.3)'
+                cursor: 'pointer',
+                backgroundColor: backendOnline ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                color: backendOnline ? '#10b981' : '#ef4444',
+                border: `1px solid ${backendOnline ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`
               }}
             >
-              <Cpu size={13} />
-              <span>IDA* Engine Ready</span>
+              {backendOnline === null ? (
+                <span>Checking...</span>
+              ) : backendOnline ? (
+                <>
+                  <Wifi size={13} />
+                  <span>API Online</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff size={13} />
+                  <span>API Offline</span>
+                </>
+              )}
             </div>
           </div>
           <p style={{ color: '#71717a', margin: 0, fontSize: '0.85rem' }}>
-            Interactive 3D React Three.js cube with in-browser IDA* optimal solver.
+            Linked React Three.js frontend with Express C++ IDA* solver API.
           </p>
         </div>
+
+        {/* Backend offline warning banner */}
+        {backendOnline === false && (
+          <div style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', padding: '0.75rem 1rem', borderRadius: '8px', fontSize: '0.82rem', color: '#fca5a5', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+            <AlertCircle size={16} style={{ marginTop: '2px', flexShrink: 0, color: '#ef4444' }} />
+            <div>
+              <strong>Backend not connected.</strong> If running locally, start it with <code style={{ background: '#27272a', padding: '2px 5px', borderRadius: '4px', color: '#fff' }}>npm run dev</code>. If deployed, wait a moment for the Render backend to wake up.
+            </div>
+          </div>
+        )}
 
         {/* Input Method Switcher */}
         <div style={{ background: '#16161d', padding: '1.2rem', borderRadius: '12px', border: '1px solid #27272a' }}>
@@ -471,7 +553,7 @@ export default function App() {
           </div>
 
           <button
-            onClick={handleSolve}
+            onClick={fetchSolution}
             disabled={loading}
             style={{
               width: '100%',
@@ -499,7 +581,7 @@ export default function App() {
             ) : (
               <>
                 <Play size={16} fill="white" />
-                <span>Solve Cube</span>
+                <span>Solve with C++ Engine</span>
               </>
             )}
           </button>
