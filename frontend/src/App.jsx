@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, Environment, Float } from '@react-three/drei';
@@ -26,6 +26,17 @@ const COLORS = {
   B: '#0046AD'  // Blue (Back)
 };
 
+const COLOR_NAMES = {
+  U: 'White (U)',
+  R: 'Red (R)',
+  F: 'Green (F)',
+  D: 'Yellow (D)',
+  L: 'Orange (L)',
+  B: 'Blue (B)'
+};
+
+const EXPECTED_CENTERS = { 4: 'U', 13: 'R', 22: 'F', 31: 'D', 40: 'L', 49: 'B' };
+
 const SOLVED_STATE = [
   ...Array(9).fill('U'), ...Array(9).fill('R'), ...Array(9).fill('F'),
   ...Array(9).fill('D'), ...Array(9).fill('L'), ...Array(9).fill('B')
@@ -33,6 +44,28 @@ const SOLVED_STATE = [
 
 // 2-move scramble (U then F) -> Solution will be F' U'
 const TEST_SCRAMBLE_STATE = 'UUUUUULLFUBBURRURRFFRFFRFFRRRBDDDDDDFFDLLDLLDLLLBBBBBB'.split('');
+
+function validateCubeState(cubeArray) {
+  const counts = { U: 0, R: 0, F: 0, D: 0, L: 0, B: 0 };
+  for (const ch of cubeArray) {
+    if (counts[ch] !== undefined) counts[ch]++;
+  }
+
+  const errors = [];
+  for (const [key, count] of Object.entries(counts)) {
+    if (count !== 9) {
+      errors.push(`${COLOR_NAMES[key]}: ${count}/9`);
+    }
+  }
+
+  for (const [idx, expected] of Object.entries(EXPECTED_CENTERS)) {
+    if (cubeArray[Number(idx)] !== expected) {
+      errors.push(`Center #${idx} must be ${COLOR_NAMES[expected]}`);
+    }
+  }
+
+  return { valid: errors.length === 0, counts, errors };
+}
 
 const parseSolutionString = (solutionStr) => {
   if (!solutionStr || solutionStr === 'SOLVED' || solutionStr.startsWith('ERR') || solutionStr.startsWith('Error:')) return [];
@@ -82,28 +115,45 @@ function getFaceletMaterials(x, y, z, cubeState) {
 function FaceGrid({ offset, cubeState, setCubeState, activeColor }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '2px', background: '#27272a', padding: '3px', borderRadius: '6px' }}>
-      {[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => (
-        <div
-          key={i}
-          onClick={() => {
-            const newState = [...cubeState];
-            newState[offset + i] = activeColor;
-            setCubeState(newState);
-          }}
-          title={`Facelet index ${offset + i}`}
-          style={{
-            width: '28px',
-            height: '28px',
-            backgroundColor: COLORS[cubeState[offset + i]] || '#555',
-            cursor: 'pointer',
-            borderRadius: '3px',
-            transition: 'transform 0.1s, box-shadow 0.1s',
-            boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.35)'
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.08)')}
-          onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-        />
-      ))}
+      {[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => {
+        const isCenter = i === 4;
+        return (
+          <div
+            key={i}
+            onClick={() => {
+              if (isCenter) return; // Keep centers locked to standard orientation
+              const newState = [...cubeState];
+              newState[offset + i] = activeColor;
+              setCubeState(newState);
+            }}
+            title={isCenter ? `Fixed Center (${cubeState[offset + i]})` : `Facelet index ${offset + i}`}
+            style={{
+              width: '28px',
+              height: '28px',
+              backgroundColor: COLORS[cubeState[offset + i]] || '#555',
+              cursor: isCenter ? 'not-allowed' : 'pointer',
+              borderRadius: '3px',
+              transition: 'transform 0.1s, box-shadow 0.1s',
+              boxShadow: isCenter
+                ? 'inset 0 0 0 2px rgba(0,0,0,0.65)'
+                : 'inset 0 0 0 1px rgba(0,0,0,0.35)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '0.65rem',
+              fontWeight: 800,
+              color: cubeState[offset + i] === 'U' || cubeState[offset + i] === 'D' ? '#000' : '#fff',
+              userSelect: 'none'
+            }}
+            onMouseEnter={(e) => {
+              if (!isCenter) e.currentTarget.style.transform = 'scale(1.08)';
+            }}
+            onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
+          >
+            {isCenter ? cubeState[offset + i] : ''}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -215,6 +265,8 @@ export default function App() {
   const [cubeState, setCubeState] = useState(SOLVED_STATE);
   const [backendOnline, setBackendOnline] = useState(null);
 
+  const validation = useMemo(() => validateCubeState(cubeState), [cubeState]);
+
   const checkHealth = useCallback(async () => {
     try {
       let res;
@@ -238,6 +290,11 @@ export default function App() {
   }, [checkHealth]);
 
   const fetchSolution = async () => {
+    if (!validation.valid) {
+      setErrorMessage(`Fix sticker counts before solving: ${validation.errors.join(', ')}`);
+      return;
+    }
+
     setLoading(true);
     setErrorMessage('');
     setSolution('');
@@ -251,7 +308,7 @@ export default function App() {
         response = await fetch(`${API_BASE}/api/solve`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scramble: stateString })
+          body: JSON.stringify({ scramble: stateString, state: stateString })
         });
       } catch (networkErr) {
         if (!API_BASE) {
@@ -259,7 +316,7 @@ export default function App() {
           response = await fetch('http://localhost:5000/api/solve', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scramble: stateString })
+            body: JSON.stringify({ scramble: stateString, state: stateString })
           });
         } else {
           throw networkErr;
@@ -273,7 +330,7 @@ export default function App() {
       }
 
       setBackendOnline(true);
-      setSolution(data.solution === 'SOLVED' ? 'SOLVED' : data.solution);
+      setSolution(!data.solution || data.solution === 'SOLVED' ? 'SOLVED' : data.solution);
     } catch (err) {
       console.error('Failed to compute solution:', err);
       setErrorMessage(
@@ -351,7 +408,7 @@ export default function App() {
             </div>
           </div>
           <p style={{ color: '#71717a', margin: 0, fontSize: '0.85rem' }}>
-            Linked React Three.js frontend with Express C++ IDA* solver API.
+            Linked React Three.js frontend with Kociemba Two-Phase solver API.
           </p>
         </div>
 
@@ -489,11 +546,39 @@ export default function App() {
               </div>
             </div>
 
-            {/* 2D Net Grid (U, R, F, D, L, B) */}
+            {/* 2D Net Grid (U, R, F, D, L, B) + Live Sticker Counter */}
             <div style={{ background: '#16161d', padding: '1.2rem', borderRadius: '12px', border: '1px solid #27272a', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <span style={{ marginBottom: '1rem', color: '#71717a', fontSize: '0.8rem' }}>
+              <span style={{ marginBottom: '0.6rem', color: '#71717a', fontSize: '0.8rem' }}>
                 Click facelets to paint colors matching your Rubik's Cube
               </span>
+
+              {/* Live Sticker Count Bar */}
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '0.9rem' }}>
+                {Object.entries(validation.counts).map(([face, count]) => {
+                  const ok = count === 9;
+                  return (
+                    <span
+                      key={face}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '2px 7px',
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        background: ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.15)',
+                        color: ok ? '#34d399' : '#fca5a5',
+                        border: `1px solid ${ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.35)'}`
+                      }}
+                    >
+                      <span style={{ width: '8px', height: '8px', borderRadius: '2px', backgroundColor: COLORS[face], display: 'inline-block' }} />
+                      {face}: {count}/9
+                    </span>
+                  );
+                })}
+              </div>
+
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 94px)', gap: '8px' }}>
                 <div />
                 <FaceGrid offset={0} cubeState={cubeState} setCubeState={setCubeState} activeColor={activeColor} />
@@ -554,34 +639,39 @@ export default function App() {
 
           <button
             onClick={fetchSolution}
-            disabled={loading}
+            disabled={loading || !validation.valid}
             style={{
               width: '100%',
               padding: '0.9rem',
-              background: loading ? '#3f3f46' : 'linear-gradient(135deg, #ff5c39 0%, #ea580c 100%)',
+              background: loading || !validation.valid ? '#3f3f46' : 'linear-gradient(135deg, #ff5c39 0%, #ea580c 100%)',
               color: 'white',
               border: 'none',
               borderRadius: '8px',
-              cursor: loading ? 'not-allowed' : 'pointer',
+              cursor: loading || !validation.valid ? 'not-allowed' : 'pointer',
               fontWeight: 700,
               fontSize: '0.95rem',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               gap: '8px',
-              boxShadow: '0 4px 14px rgba(234, 88, 12, 0.35)',
+              boxShadow: loading || !validation.valid ? 'none' : '0 4px 14px rgba(234, 88, 12, 0.35)',
               transition: 'opacity 0.2s, transform 0.1s'
             }}
           >
             {loading ? (
               <>
                 <div style={{ width: '16px', height: '16px', border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
-                <span>IDA* Computing Solution...</span>
+                <span>Computing Solution...</span>
+              </>
+            ) : !validation.valid ? (
+              <>
+                <AlertCircle size={16} />
+                <span>Fix Sticker Counts (Need 9 Each)</span>
               </>
             ) : (
               <>
                 <Play size={16} fill="white" />
-                <span>Solve with C++ Engine</span>
+                <span>Solve Cube</span>
               </>
             )}
           </button>
